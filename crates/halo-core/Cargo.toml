@@ -1,0 +1,9 @@
+[package]
+name = "halo-core"
+version = "0.1.0"
+edition = "2021"
+description = "Core post-quantum cryptographic engine and wire protocol for Halo"
+
+[dependencies]
+
+[dev-dependencies]
