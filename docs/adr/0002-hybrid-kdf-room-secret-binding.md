@@ -1,0 +1,3 @@
+# Hybrid Key Derivation with Out-of-Band Room Secret
+
+Standard ML-KEM exchange over an untrusted signaling relay is vulnerable to an active Man-in-the-Middle (MitM) replacement attack if the relay acts maliciously. To guarantee end-to-end security without requiring public key infrastructure (PKI) or user accounts, Halo injects an ephemeral Room Secret carried only in the client-side URL fragment into the Key Derivation Function (HKDF-SHA256) alongside the ML-KEM shared secret. An adversary intercepting the relay cannot derive the session key or forge valid frames without knowing the URL fragment.
