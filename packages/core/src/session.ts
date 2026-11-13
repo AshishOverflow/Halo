@@ -20,6 +20,12 @@ import type {
   StateChangeListener,
 } from './types.js';
 
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
 const STATE_MAP: Record<number, SessionState> = {
   0: 'Idle',
   1: 'Handshaking',
@@ -49,15 +55,11 @@ export class HaloSession {
   public static generateSessionParameters(): SessionParameters {
     const rawSessionId = new Uint8Array(16);
     crypto.getRandomValues(rawSessionId);
-    const sessionId = Array.from(rawSessionId)
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('');
+    const sessionId = bytesToHex(rawSessionId);
 
     const roomSecret = new Uint8Array(32);
     crypto.getRandomValues(roomSecret);
-    const roomSecretHex = Array.from(roomSecret)
-      .map((b) => b.toString(16).padStart(2, '0'))
-      .join('');
+    const roomSecretHex = bytesToHex(roomSecret);
 
     return {
       sessionId,
@@ -316,6 +318,7 @@ export class HaloSession {
 
   /**
    * Decodes and decrypts an incoming Wire Frame from the peer.
+   * Directly extracts raw binary chunks with zero base64 serialization overhead.
    */
   public processIncomingFrame(frameBytes: Uint8Array): ReceiverEvent {
     this.ensureAlive();
@@ -332,20 +335,38 @@ export class HaloSession {
       );
       this.refreshState();
 
-      const parsed = JSON.parse(new TextDecoder().decode(eventBytes));
-      if (parsed.type === 'ChunkReceived') {
-        const raw = atob(parsed.plaintext_base64);
-        const data = new Uint8Array(raw.length);
-        for (let i = 0; i < raw.length; i++) {
-          data[i] = raw.charCodeAt(i);
-        }
+      const tag = eventBytes[0];
+      if (tag === 0x01) {
+        const manifest = JSON.parse(new TextDecoder().decode(eventBytes.subarray(1)));
+        return { type: 'ManifestReceived', manifest };
+      } else if (tag === 0x02) {
+        const view = new DataView(
+          eventBytes.buffer,
+          eventBytes.byteOffset,
+          eventBytes.byteLength
+        );
+        const sequence_number = view.getUint32(1, false);
+        const data = eventBytes.slice(5);
         return {
           type: 'ChunkReceived',
-          sequence_number: parsed.sequence_number,
+          sequence_number,
           data,
         };
+      } else if (tag === 0x03) {
+        const view = new DataView(
+          eventBytes.buffer,
+          eventBytes.byteOffset,
+          eventBytes.byteLength
+        );
+        const sequence_number = view.getUint32(1, false);
+        return { type: 'CheckpointAck', sequence_number };
+      } else if (tag === 0x04) {
+        return { type: 'TransferComplete' };
+      } else if (tag === 0x05) {
+        return { type: 'Cancelled' };
+      } else {
+        throw new Error(`Unknown incoming frame tag: 0x${tag.toString(16)}`);
       }
-      return parsed as ReceiverEvent;
     } finally {
       frameBuf.free();
     }
@@ -391,13 +412,23 @@ export class HaloSession {
   }
 
   /**
-   * Explicitly closes the session and scrubs all cryptographic material.
+   * Explicitly closes the session, notifies state listeners, and scrubs all cryptographic material.
    */
   public close(): void {
     if (this.ptr !== 0) {
       this.wasm.halo_session_free(this.ptr);
       this.ptr = 0;
-      this.refreshState();
+      if (this.currentState !== 'Completed' && this.currentState !== 'Failed') {
+        const oldState = this.currentState;
+        this.currentState = 'Failed';
+        for (const listener of this.listeners) {
+          try {
+            listener('Failed', oldState);
+          } catch (e) {
+            console.error('Error in onStateChange listener:', e);
+          }
+        }
+      }
     }
   }
 }

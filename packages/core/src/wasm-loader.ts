@@ -133,7 +133,7 @@ export async function initHaloWasm(
 
 export function getHaloWasm(): HaloWasmExports {
   if (!activeWasmInstance) {
-    throw new Error('Halo Wasm module not initialized. Call await initHaloCore() first.');
+    throw new Error('Halo Wasm module not initialized. Call await initHaloWasm() first.');
   }
   return activeWasmInstance;
 }

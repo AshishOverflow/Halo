@@ -42,14 +42,7 @@ pub unsafe extern "C" fn halo_free(ptr: *mut u8, size: usize) {
 #[no_mangle]
 pub unsafe extern "C" fn halo_get_last_error(out_ptr: *mut *mut u8, out_len: *mut usize) -> i32 {
     let err_str = LAST_ERROR.with(|e| e.borrow().clone());
-    let bytes = err_str.into_bytes();
-    let len = bytes.len();
-    let mut boxed = bytes.into_boxed_slice();
-    let ptr = boxed.as_mut_ptr();
-    std::mem::forget(boxed);
-
-    *out_ptr = ptr;
-    *out_len = len;
+    set_output_bytes(err_str.into_bytes(), out_ptr, out_len);
     0
 }
 
@@ -398,16 +391,6 @@ pub unsafe extern "C" fn halo_session_encrypt_chunk(
     }
 }
 
-#[derive(Serialize)]
-#[serde(tag = "type")]
-enum WasmReceiverEventDto {
-    ManifestReceived { manifest: SessionManifest },
-    ChunkReceived { sequence_number: u32, plaintext_base64: String },
-    CheckpointAck { sequence_number: u32 },
-    TransferComplete,
-    Cancelled,
-}
-
 #[no_mangle]
 pub unsafe extern "C" fn halo_session_process_incoming_frame(
     session_ptr: *mut SessionStateMachine,
@@ -424,35 +407,45 @@ pub unsafe extern "C" fn halo_session_process_incoming_frame(
 
     match (*session_ptr).process_incoming_frame(frame_slice) {
         Ok(event) => {
-            let dto = match event {
-                ReceiverEvent::ManifestReceived(manifest) => {
-                    WasmReceiverEventDto::ManifestReceived { manifest }
-                }
+            match event {
+                ReceiverEvent::ManifestReceived(manifest) => match serde_json::to_vec(&manifest) {
+                    Ok(json) => {
+                        let mut out = Vec::with_capacity(1 + json.len());
+                        out.push(0x01);
+                        out.extend_from_slice(&json);
+                        set_output_bytes(out, out_ptr, out_len);
+                        0
+                    }
+                    Err(e) => {
+                        set_last_error(&format!("Manifest serialization error: {e}"));
+                        -2
+                    }
+                },
                 ReceiverEvent::ChunkReceived {
                     sequence_number,
                     plaintext,
-                } => WasmReceiverEventDto::ChunkReceived {
-                    sequence_number,
-                    plaintext_base64: base64::Engine::encode(
-                        &base64::engine::general_purpose::STANDARD,
-                        &plaintext[..],
-                    ),
-                },
-                ReceiverEvent::CheckpointAck { sequence_number } => {
-                    WasmReceiverEventDto::CheckpointAck { sequence_number }
-                }
-                ReceiverEvent::TransferComplete => WasmReceiverEventDto::TransferComplete,
-                ReceiverEvent::Cancelled => WasmReceiverEventDto::Cancelled,
-            };
-
-            match serde_json::to_vec(&dto) {
-                Ok(bytes) => {
-                    set_output_bytes(bytes, out_ptr, out_len);
+                } => {
+                    let mut out = Vec::with_capacity(1 + 4 + plaintext.len());
+                    out.push(0x02);
+                    out.extend_from_slice(&sequence_number.to_be_bytes());
+                    out.extend_from_slice(&plaintext);
+                    set_output_bytes(out, out_ptr, out_len);
                     0
                 }
-                Err(e) => {
-                    set_last_error(&format!("Receiver event serialization error: {e}"));
-                    -2
+                ReceiverEvent::CheckpointAck { sequence_number } => {
+                    let mut out = Vec::with_capacity(5);
+                    out.push(0x03);
+                    out.extend_from_slice(&sequence_number.to_be_bytes());
+                    set_output_bytes(out, out_ptr, out_len);
+                    0
+                }
+                ReceiverEvent::TransferComplete => {
+                    set_output_bytes(vec![0x04], out_ptr, out_len);
+                    0
+                }
+                ReceiverEvent::Cancelled => {
+                    set_output_bytes(vec![0x05], out_ptr, out_len);
+                    0
                 }
             }
         }
