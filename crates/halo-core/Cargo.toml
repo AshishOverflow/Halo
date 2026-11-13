@@ -5,5 +5,15 @@ edition = "2021"
 description = "Core post-quantum cryptographic engine and wire protocol for Halo"
 
 [dependencies]
+fips203 = { version = "0.5.0", default-features = false, features = ["ml-kem-768", "default-rng"] }
+fips204 = { version = "0.5.0", default-features = false, features = ["ml-dsa-65", "default-rng"] }
+hkdf = "0.12"
+sha2 = "0.10"
+zeroize = { version = "1.8", features = ["derive"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+base64 = "0.22"
 
 [dev-dependencies]
+hex = "0.4"
