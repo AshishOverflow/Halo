@@ -10,6 +10,7 @@
     "lint": "pnpm --filter web lint",
     "build:core": "node scripts/build-wasm.mjs",
     "demo": "node examples/wasm_session_demo.mjs",
+    "demo:webrtc": "node examples/webrtc_transfer_demo.mjs",
     "test:core": "cargo test",
     "test:wasm": "pnpm --filter @halo/core test",
     "test:relay": "go test ./server/relay/...",
