@@ -4,11 +4,11 @@
 
 **Blocked by:** 03 (Core Post-Quantum Handshake Engine)
 
-**Status:** ready-for-agent
+**Status:** closed
 
-- [ ] Binary Wire Frame codec supporting typed tags: `Manifest` (`0x01`), `ChunkData` (`0x02`), `CheckpointAck` (`0x03`), `TransferComplete` (`0x04`), and `Cancel` (`0x05`).
-- [ ] AES-256-GCM authenticated chunk encryption and decryption using deterministic 12-byte nonces (`SessionIV || SequenceNumber`).
-- [ ] Session Manifest serializer and deserializer representing file names, relative paths, byte lengths, and expected BLAKE3 digests.
-- [ ] Incremental BLAKE3 whole-file streaming hasher validating file reassembly before completion.
-- [ ] Automatic memory zeroization (`zeroize`) of all private keys, session secrets, and plaintext buffers upon drop or termination.
-- [ ] End-to-end loopback test transferring a multi-chunk payload between two virtual peers, verifying ciphertext wire frames, tag validation, and hash match.
+- [x] Binary Wire Frame codec supporting typed tags: `Manifest` (`0x01`), `ChunkData` (`0x02`), `CheckpointAck` (`0x03`), `TransferComplete` (`0x04`), and `Cancel` (`0x05`).
+- [x] AES-256-GCM authenticated chunk encryption and decryption using deterministic 12-byte nonces (`SessionIV || SequenceNumber`).
+- [x] Session Manifest serializer and deserializer representing file names, relative paths, byte lengths, and expected BLAKE3 digests.
+- [x] Incremental BLAKE3 whole-file streaming hasher validating file reassembly before completion.
+- [x] Automatic memory zeroization (`zeroize`) of all private keys, session secrets, and plaintext buffers upon drop or termination.
+- [x] End-to-end loopback test transferring a multi-chunk payload between two virtual peers, verifying ciphertext wire frames, tag validation, and hash match.

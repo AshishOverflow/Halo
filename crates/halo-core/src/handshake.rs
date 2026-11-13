@@ -6,7 +6,7 @@ use crate::crypto::{
     KemCiphertext, KemKeyPair, KemPublicKey, SigKeyPair, SigPublicKey, Signature,
 };
 use crate::error::CryptoError;
-use crate::kdf::{derive_session_key, SessionKey};
+use crate::kdf::{derive_session_secrets, SessionIv, SessionKey};
 use crate::sas::ShortAuthenticationString;
 use crate::transcript::SignalingTranscript;
 
@@ -34,6 +34,7 @@ pub struct HandshakeAnswer {
 /// Final output of a successful post-quantum handshake.
 pub struct HandshakeResult {
     pub session_key: SessionKey,
+    pub session_iv: SessionIv,
     pub sas: ShortAuthenticationString,
     pub peer_dsa_pk: SigPublicKey,
     pub peer_kem_pk: KemPublicKey,
@@ -127,12 +128,13 @@ impl HandshakeInitiator {
             .private_key()
             .decapsulate(&answer.ciphertext)?;
 
-        // 4. Derive hybrid session key bound to out-of-band Room Secret
-        let session_key = derive_session_key(&shared_secret, &self.room_secret)?;
+        // 4. Derive hybrid session secrets bound to out-of-band Room Secret
+        let (session_key, session_iv) = derive_session_secrets(&shared_secret, &self.room_secret)?;
         let sas = ShortAuthenticationString::from_session_key(&session_key);
 
         Ok(HandshakeResult {
             session_key,
+            session_iv,
             sas,
             peer_dsa_pk: answer.receiver_dsa_pk.clone(),
             peer_kem_pk: answer.receiver_kem_pk.clone(),
@@ -209,8 +211,8 @@ impl HandshakeResponder {
         // 5. Sign answer transcript with receiver's ML-DSA private key
         let signature = self.dsa_keypair.private_key().sign(&answer_transcript)?;
 
-        // 6. Derive hybrid session key bound to out-of-band Room Secret
-        let session_key = derive_session_key(&shared_secret, &self.room_secret)?;
+        // 6. Derive hybrid session secrets bound to out-of-band Room Secret
+        let (session_key, session_iv) = derive_session_secrets(&shared_secret, &self.room_secret)?;
         let sas = ShortAuthenticationString::from_session_key(&session_key);
 
         let answer = HandshakeAnswer {
@@ -224,6 +226,7 @@ impl HandshakeResponder {
 
         let result = HandshakeResult {
             session_key,
+            session_iv,
             sas,
             peer_dsa_pk: offer.sender_dsa_pk.clone(),
             peer_kem_pk: offer.sender_kem_pk.clone(),
