@@ -8,7 +8,9 @@
     "build": "pnpm --filter web build",
     "typecheck": "pnpm --filter web typecheck",
     "lint": "pnpm --filter web lint",
+    "build:core": "node scripts/build-wasm.mjs",
     "test:core": "cargo test",
+    "test:wasm": "pnpm --filter @halo/core test",
     "test:relay": "go test ./server/relay/...",
     "test:web": "pnpm --filter web test",
     "test": "node scripts/test-all.mjs"

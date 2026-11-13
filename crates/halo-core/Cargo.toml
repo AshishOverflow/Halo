@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2021"
 description = "Core post-quantum cryptographic engine and wire protocol for Halo"
 
+[lib]
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
 fips203 = { version = "0.5.0", default-features = false, features = ["ml-kem-768", "default-rng"] }
 fips204 = { version = "0.5.0", default-features = false, features = ["ml-dsa-65", "default-rng"] }
@@ -16,6 +19,9 @@ thiserror = "2.0"
 base64 = "0.22"
 aes-gcm = "0.10"
 blake3 = { version = "1.5", default-features = false, features = ["pure", "zeroize"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.2", features = ["custom"] }
 
 [dev-dependencies]
 hex = "0.4"

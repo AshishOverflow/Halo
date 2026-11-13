@@ -25,6 +25,10 @@ if (process.platform === "win32") {
       }
     }
   }
+
+  if (!env.CARGO_TARGET_DIR) {
+    env.CARGO_TARGET_DIR = path.join(process.env.TEMP || "C:\\temp", "cargo-target");
+  }
 }
 
 function runCommand(label, cmd, args, cwd) {
@@ -54,7 +58,10 @@ runCommand("Rust halo-core", "cargo", ["test"], rootDir);
 // 2. Go Signaling Relay Module
 runCommand("Go Signaling Relay", "go", ["test", "./server/relay/..."], rootDir);
 
-// 3. Next.js 15 Web Application
+// 3. Post-Quantum Wasm Core TypeScript Bindings (@halo/core)
+runCommand("@halo/core Wasm Bindings", "pnpm", ["--filter", "@halo/core", "test"], rootDir);
+
+// 4. Next.js 15 Web Application
 runCommand("Next.js Web App", "pnpm", ["--filter", "web", "test"], rootDir);
 
 console.log("========================================");
