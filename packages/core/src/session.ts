@@ -85,6 +85,13 @@ export class HaloSession {
   }
 
   /**
+   * Creates an incremental streaming BLAKE3 hasher for O(1) memory hashing of multi-gigabyte streams.
+   */
+  public static async createIncrementalHasher(): Promise<IncrementalFileHasher> {
+    return IncrementalFileHasher.create();
+  }
+
+  /**
    * Instantiates an Initiator (Sender) transfer session.
    */
   public static async createInitiator(options?: {
@@ -429,6 +436,57 @@ export class HaloSession {
           }
         }
       }
+    }
+  }
+}
+
+/**
+ * Incremental BLAKE3 whole-file streaming hasher for O(1) memory verification.
+ */
+export class IncrementalFileHasher {
+  private ptr: number;
+  private wasm: HaloWasmExports;
+
+  private constructor(ptr: number, wasm: HaloWasmExports) {
+    this.ptr = ptr;
+    this.wasm = wasm;
+  }
+
+  public static async create(): Promise<IncrementalFileHasher> {
+    const wasm = await initHaloWasm();
+    const ptr = wasm.halo_hasher_new();
+    if (ptr === 0) {
+      throw new Error('Failed to allocate native BLAKE3 hasher');
+    }
+    return new IncrementalFileHasher(ptr, wasm);
+  }
+
+  public update(chunk: Uint8Array): void {
+    if (this.ptr === 0) throw new Error('Hasher already finalized or freed');
+    const buf = writeBytes(this.wasm, chunk);
+    try {
+      this.wasm.halo_hasher_update(this.ptr, buf.ptr, buf.len);
+    } finally {
+      buf.free();
+    }
+  }
+
+  public finalize(): string {
+    if (this.ptr === 0) throw new Error('Hasher already finalized or freed');
+    try {
+      const hashBytes = invokeWasmWithOutput(this.wasm, (outPtr, outLen) =>
+        this.wasm.halo_hasher_finalize(this.ptr, outPtr, outLen)
+      );
+      return new TextDecoder().decode(hashBytes);
+    } finally {
+      this.free();
+    }
+  }
+
+  public free(): void {
+    if (this.ptr !== 0) {
+      this.wasm.halo_hasher_free(this.ptr);
+      this.ptr = 0;
     }
   }
 }

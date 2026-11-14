@@ -547,3 +547,44 @@ pub unsafe extern "C" fn halo_blake3_hash(
     set_output_bytes(bytes, out_ptr, out_len);
     0
 }
+
+#[no_mangle]
+pub unsafe extern "C" fn halo_hasher_new() -> *mut FileHasher {
+    Box::into_raw(Box::new(FileHasher::new()))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn halo_hasher_update(
+    hasher_ptr: *mut FileHasher,
+    data_ptr: *const u8,
+    data_len: usize,
+) -> i32 {
+    if hasher_ptr.is_null() {
+        return -1;
+    }
+    let slice = slice::from_raw_parts(data_ptr, data_len);
+    (*hasher_ptr).update(slice);
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn halo_hasher_finalize(
+    hasher_ptr: *mut FileHasher,
+    out_ptr: *mut *mut u8,
+    out_len: *mut usize,
+) -> i32 {
+    if hasher_ptr.is_null() {
+        return -1;
+    }
+    let hex = (*hasher_ptr).finalize().to_hex();
+    let bytes = hex.into_bytes();
+    set_output_bytes(bytes, out_ptr, out_len);
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn halo_hasher_free(hasher_ptr: *mut FileHasher) {
+    if !hasher_ptr.is_null() {
+        let _ = Box::from_raw(hasher_ptr);
+    }
+}

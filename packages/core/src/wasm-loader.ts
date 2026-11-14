@@ -77,6 +77,10 @@ export interface HaloWasmExports {
   halo_session_cancel(session_ptr: number, out_ptr: number, out_len: number): number;
   halo_session_free(session_ptr: number): void;
   halo_blake3_hash(data_ptr: number, data_len: number, out_ptr: number, out_len: number): number;
+  halo_hasher_new(): number;
+  halo_hasher_update(hasher_ptr: number, data_ptr: number, data_len: number): number;
+  halo_hasher_finalize(hasher_ptr: number, out_ptr: number, out_len: number): number;
+  halo_hasher_free(hasher_ptr: number): void;
 }
 
 let activeWasmInstance: HaloWasmExports | null = null;
