@@ -271,4 +271,103 @@ describe("Seam 5: End-to-End User Journey", () => {
     expect(bob.completedResult?.verifiedBlake3Hash).toBe(expectedBlake3);
     expect(bob.completedResult?.mode).toBe("disk");
   });
+
+  it("handles receiver save dialog delay and asymmetric SAS confirmation without dropping chunks", async () => {
+    const rawFileBytes = new Uint8Array(64 * 1024);
+    for (let i = 0; i < rawFileBytes.length; i++) {
+      rawFileBytes[i] = (i * 13) % 256;
+    }
+    const expectedBlake3 = await HaloSession.computeBlake3Hash(rawFileBytes);
+    const testFile = new File([rawFileBytes], "delayed-save.bin");
+
+    const { aliceFactory, bobFactory } = createLoopbackPeerConnectionPair();
+    let signalingPair: ReturnType<typeof createInMemorySignalingPair> | null = null;
+
+    const writtenChunks: Uint8Array[] = [];
+    const mockWritable = {
+      write: vi.fn(async (chunk: Uint8Array) => {
+        writtenChunks.push(new Uint8Array(chunk));
+      }),
+      close: vi.fn().mockResolvedValue(undefined),
+      abort: vi.fn().mockResolvedValue(undefined),
+    };
+    const mockHandle = {
+      createWritable: vi.fn().mockResolvedValue(mockWritable),
+    };
+
+    // Simulate user taking time to choose destination in file picker dialog
+    const saveFilePicker = vi.fn(async () => {
+      await new Promise((r) => setTimeout(r, 80));
+      return mockHandle;
+    });
+
+    const alice = new HaloTransferCoordinator({
+      signalingFactory: (_url, sessionId) => {
+        signalingPair = createInMemorySignalingPair(sessionId);
+        return signalingPair.aliceSignaling;
+      },
+      adapterFactory: (opts) =>
+        new WebRTCAdapter({
+          ...opts,
+          peerConnectionFactory: aliceFactory,
+        }),
+    });
+
+    alice.stageFiles([testFile]);
+    await alice.startTransfer("https://halo.app");
+
+    const credentials = parseRoomCredentials(alice.shareableUrl)!;
+
+    const bob = new HaloTransferCoordinator({
+      initialCredentials: credentials,
+      signalingFactory: () => signalingPair!.bobSignaling,
+      adapterFactory: (opts) =>
+        new WebRTCAdapter({
+          ...opts,
+          peerConnectionFactory: bobFactory,
+        }),
+      sinkFactory: (opts) =>
+        import("../lib/disk-sink").then((m) =>
+          m.createFileSink({
+            ...opts,
+            saveFilePicker,
+          })
+        ),
+    });
+
+    await bob.initReceiver();
+
+    const timeout = Date.now() + 5000;
+    while ((alice.status !== "verifying_sas" || bob.status !== "verifying_sas") && Date.now() < timeout) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+
+    // Alice confirms SAS FIRST; Bob confirms SAS 60ms later
+    await alice.confirmSAS();
+    await new Promise((r) => setTimeout(r, 60));
+    await bob.confirmSAS();
+
+    const streamTimeout = Date.now() + 5000;
+    while (
+      (alice.status !== "completed" || bob.status !== "completed") &&
+      Date.now() < streamTimeout
+    ) {
+      await new Promise((r) => setTimeout(r, 20));
+    }
+
+    expect(bob.status).toBe("completed");
+    expect(alice.status).toBe("completed");
+    expect(mockWritable.write).toHaveBeenCalled();
+    expect(mockWritable.close).toHaveBeenCalledTimes(1);
+
+    const reassembled = new Uint8Array(64 * 1024);
+    let offset = 0;
+    for (const chunk of writtenChunks) {
+      reassembled.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    const reassembledHash = await HaloSession.computeBlake3Hash(reassembled);
+    expect(reassembledHash).toBe(expectedBlake3);
+    expect(bob.completedResult?.verifiedBlake3Hash).toBe(expectedBlake3);
+  });
 });

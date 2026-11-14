@@ -137,6 +137,9 @@ export class HaloTransferCoordinator {
   private expectedManifest: SessionManifest | null = null;
   private currentFileIndex = 0;
   private currentFileBytesReceived = 0;
+  private wireEventQueue: Promise<void> = Promise.resolve();
+  private manifestAckResolvers: Array<() => void> = [];
+  private sinkOpeningPromise: Promise<void> | null = null;
 
   constructor(config: HaloTransferConfig = {}) {
     this.config = config;
@@ -318,74 +321,164 @@ export class HaloTransferCoordinator {
     });
   }
 
+  private notifyManifestAck(): void {
+    const resolvers = [...this.manifestAckResolvers];
+    this.manifestAckResolvers = [];
+    for (const resolve of resolvers) {
+      resolve();
+    }
+  }
+
+  private waitForManifestAck(timeoutMs = 120000): Promise<void> {
+    return new Promise((resolve) => {
+      let resolved = false;
+      const timer = setTimeout(() => {
+        if (!resolved) {
+          resolved = true;
+          resolve();
+        }
+      }, timeoutMs);
+
+      this.manifestAckResolvers.push(() => {
+        if (!resolved) {
+          resolved = true;
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+    });
+  }
+
   private async openSinkForCurrentFile(): Promise<void> {
     if (!this.expectedManifest) return;
     const fileMeta = this.expectedManifest.files[this.currentFileIndex];
     if (fileMeta) {
       const sinkFactory = this.config.sinkFactory || createFileSink;
-      this.currentSink = await sinkFactory({
-        filename: fileMeta.name,
-        expectedSize: fileMeta.size,
-        expectedBlake3Hash: fileMeta.blake3_hash,
-      });
+      const promise = (async () => {
+        this.currentSink = await sinkFactory({
+          filename: fileMeta.name,
+          expectedSize: fileMeta.size,
+          expectedBlake3Hash: fileMeta.blake3_hash,
+        });
+      })();
+      this.sinkOpeningPromise = promise;
+      try {
+        await promise;
+      } finally {
+        this.sinkOpeningPromise = null;
+      }
     }
   }
 
   private setupAdapterListeners(): void {
     if (!this.adapter) return;
 
-    this.adapter.onWireEvent(async (event: ReceiverEvent) => {
-      if (event.type === "ManifestReceived") {
-        this.expectedManifest = event.manifest;
-        this.currentFileIndex = 0;
-        this.currentFileBytesReceived = 0;
-        const total = event.manifest.files.reduce((a, b) => a + b.size, 0);
-        this.metrics.totalBytes = total;
-        this.notify();
-
-        await this.openSinkForCurrentFile();
-      } else if (event.type === "ChunkReceived") {
-        if (this.currentSink) {
-          await this.currentSink.write(event.data);
-          this.currentFileBytesReceived += event.data.byteLength;
-          this.updateMetrics(event.data.byteLength);
-
-          if (this.adapter) {
-            await this.adapter.sendCheckpointAck(event.sequence_number);
-          }
-
-          const currentTargetFile = this.expectedManifest?.files[this.currentFileIndex];
-          if (currentTargetFile && this.currentFileBytesReceived >= currentTargetFile.size) {
-            this.completedResult = await this.currentSink.finalize(currentTargetFile.blake3_hash);
-            this.currentFileIndex++;
-            this.currentFileBytesReceived = 0;
-
-            if (this.expectedManifest && this.currentFileIndex < this.expectedManifest.files.length) {
-              await this.openSinkForCurrentFile();
-            } else {
-              if (this.adapter) {
-                await this.adapter.sendTransferComplete();
-                this.adapter.close();
-              }
-              this.status = "completed";
-              this.notify();
-            }
-          }
-        }
-      } else if (event.type === "TransferComplete") {
+    this.adapter.onWireEvent((event: ReceiverEvent) => {
+      if (event.type === "TransferComplete") {
+        this.notifyManifestAck();
         this.status = "completed";
         if (this.adapter) {
           this.adapter.close();
         }
         this.notify();
-      } else if (event.type === "Cancelled") {
+        return;
+      }
+
+      if (event.type === "Cancelled") {
+        this.notifyManifestAck();
         this.status = "cancelled";
         if (this.adapter) {
           this.adapter.close();
         }
         this.notify();
+        return;
       }
+
+      if (event.type === "CheckpointAck") {
+        if (event.sequence_number === 0) {
+          this.notifyManifestAck();
+        }
+        return;
+      }
+
+      this.wireEventQueue = this.wireEventQueue
+        .then(() => this.handleWireEvent(event))
+        .catch((err) => {
+          console.error("[halo] Wire event processing error:", err);
+          this.fail(err);
+        });
     });
+  }
+
+  private async handleWireEvent(event: ReceiverEvent): Promise<void> {
+    if (event.type === "ManifestReceived") {
+      this.expectedManifest = event.manifest;
+      this.currentFileIndex = 0;
+      this.currentFileBytesReceived = 0;
+      const total = event.manifest.files.reduce((a, b) => a + b.size, 0);
+      this.metrics.totalBytes = total;
+      this.notify();
+
+      await this.openSinkForCurrentFile();
+
+      // Acknowledge sequence 0 (Manifest) so sender knows receiver is ready for chunks
+      if (this.adapter) {
+        await this.adapter.sendCheckpointAck(0);
+      }
+    } else if (event.type === "ChunkReceived") {
+      if (!this.currentSink && this.sinkOpeningPromise) {
+        await this.sinkOpeningPromise;
+      }
+
+      if (this.currentSink) {
+        await this.currentSink.write(event.data);
+        this.currentFileBytesReceived += event.data.byteLength;
+        this.updateMetrics(event.data.byteLength);
+
+        if (this.adapter) {
+          await this.adapter.sendCheckpointAck(event.sequence_number);
+        }
+
+        const currentTargetFile = this.expectedManifest?.files[this.currentFileIndex];
+        if (currentTargetFile && this.currentFileBytesReceived >= currentTargetFile.size) {
+          this.completedResult = await this.currentSink.finalize(currentTargetFile.blake3_hash);
+          this.currentFileIndex++;
+          this.currentFileBytesReceived = 0;
+
+          if (this.expectedManifest && this.currentFileIndex < this.expectedManifest.files.length) {
+            await this.openSinkForCurrentFile();
+            if (this.adapter) {
+              await this.adapter.sendCheckpointAck(0);
+            }
+          } else {
+            if (this.adapter) {
+              await this.adapter.sendTransferComplete();
+              this.adapter.close();
+            }
+            this.status = "completed";
+            this.notify();
+          }
+        }
+      }
+    } else if (event.type === "CheckpointAck") {
+      if (event.sequence_number === 0) {
+        this.notifyManifestAck();
+      }
+    } else if (event.type === "TransferComplete") {
+      this.notifyManifestAck();
+      this.status = "completed";
+      if (this.adapter) {
+        this.adapter.close();
+      }
+      this.notify();
+    } else if (event.type === "Cancelled") {
+      this.notifyManifestAck();
+      this.status = "cancelled";
+      if (this.adapter) {
+        this.adapter.close();
+      }
+      this.notify();
+    }
   }
 
   public async confirmSAS(): Promise<void> {
@@ -425,6 +518,9 @@ export class HaloTransferCoordinator {
 
     const manifest: SessionManifest = { files: manifestFiles };
     await this.adapter.sendManifest(manifest);
+
+    // Wait for receiver to acknowledge Manifest (indicating file sink is opened/picked and ready)
+    await this.waitForManifestAck();
 
     // 2. Stream 64 KiB chunks with native backpressure
     for (const staged of this.stagedFiles) {
@@ -474,6 +570,7 @@ export class HaloTransferCoordinator {
 
   public async cancel(): Promise<void> {
     this.status = "cancelled";
+    this.notifyManifestAck();
     if (this.currentSink) {
       await this.currentSink.abort(new Error("Transfer cancelled"));
       this.currentSink = null;

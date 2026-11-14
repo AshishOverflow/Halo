@@ -148,11 +148,6 @@ class MemoryFallbackFileSink implements FileSink {
 
     const blob = new Blob(this.bufferedChunks as BlobPart[], { type: this.mimeType });
     this.isClosed = true;
-
-    // Zeroize memory buffers
-    for (const chunk of this.bufferedChunks) {
-      chunk.fill(0);
-    }
     this.bufferedChunks = [];
 
     return {

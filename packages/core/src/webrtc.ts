@@ -48,6 +48,7 @@ export class WebRTCAdapter {
   private flowController: DataChannelFlowController | null = null;
 
   private pendingIceCandidates: RTCIceCandidateInit[] = [];
+  private pendingWireFrames: Uint8Array[] = [];
   private unsubscribeSignaling: (() => void) | null = null;
   private wireEventListeners: Set<WireEventListener> = new Set();
 
@@ -206,20 +207,34 @@ export class WebRTCAdapter {
             ? new Uint8Array(event.data)
             : new Uint8Array(event.data.buffer, event.data.byteOffset, event.data.byteLength);
 
-        // Process incoming wire frame through Rust/Wasm decryption engine
-        const receiverEvent = this.session.processIncomingFrame(rawData);
-
-        for (const listener of this.wireEventListeners) {
-          try {
-            listener(receiverEvent);
-          } catch (e) {
-            console.error('Error in wire event listener:', e);
-          }
-        }
+        this.processFrameOrBuffer(rawData);
       } catch (err) {
-        console.error('Failed to process incoming wire frame:', err);
+        console.error('Failed to handle incoming DataChannel message:', err);
       }
     };
+  }
+
+  private processFrameOrBuffer(rawData: Uint8Array): void {
+    if (this.session.state === 'VerifyingSAS') {
+      // Buffer wire frames arriving before local user confirms SAS
+      this.pendingWireFrames.push(rawData);
+      return;
+    }
+
+    try {
+      // Process incoming wire frame through Rust/Wasm decryption engine
+      const receiverEvent = this.session.processIncomingFrame(rawData);
+
+      for (const listener of this.wireEventListeners) {
+        try {
+          listener(receiverEvent);
+        } catch (e) {
+          console.error('Error in wire event listener:', e);
+        }
+      }
+    } catch (err) {
+      console.error('Failed to process incoming wire frame:', err);
+    }
   }
 
   private setupSignalingSubscription(): void {
@@ -328,9 +343,20 @@ export class WebRTCAdapter {
 
   /**
    * Confirms SAS match and transitions state machine to Streaming.
+   * Drains any wire frames that arrived while verifying SAS.
    */
   public confirmSAS(): void {
     this.session.confirmSAS();
+    this.drainPendingWireFrames();
+  }
+
+  private drainPendingWireFrames(): void {
+    if (this.session.state !== 'Streaming') return;
+    const frames = [...this.pendingWireFrames];
+    this.pendingWireFrames = [];
+    for (const frame of frames) {
+      this.processFrameOrBuffer(frame);
+    }
   }
 
   /**
@@ -472,6 +498,7 @@ export class WebRTCAdapter {
     }
 
     this.flowController = null;
+    this.pendingWireFrames = [];
     this.session.close();
   }
 }
