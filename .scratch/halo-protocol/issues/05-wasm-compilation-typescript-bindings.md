@@ -4,10 +4,10 @@
 
 **Blocked by:** 04 (Encrypted Wire Framing & Chunk Pipeline)
 
-**Status:** ready-for-agent
+**Status:** closed
 
-- [ ] `wasm-bindgen` and `wasm-pack` configuration in `crates/halo-core` targeting web / bundler environments.
-- [ ] Session State Machine interface exposed to TypeScript with state transition events (`Idle`, `Handshaking`, `VerifyingSAS`, `Streaming`, `Completed`, `Failed`).
-- [ ] Exported JavaScript/TypeScript methods for generating session parameters, processing signaling messages, encrypting/decrypting chunks, and tearing down sessions.
-- [ ] Package build script generating clean TypeScript `.d.ts` types consumable by the Next.js frontend.
-- [ ] Automated Node.js or headless browser test executing a full handshake and chunk encryption/decryption sequence through the compiled Wasm module.
+- [x] `wasm-bindgen` and `wasm-pack` configuration in `crates/halo-core` targeting web / bundler environments.
+- [x] Session State Machine interface exposed to TypeScript with state transition events (`Idle`, `Handshaking`, `VerifyingSAS`, `Streaming`, `Completed`, `Failed`).
+- [x] Exported JavaScript/TypeScript methods for generating session parameters, processing signaling messages, encrypting/decrypting chunks, and tearing down sessions.
+- [x] Package build script generating clean TypeScript `.d.ts` types consumable by the Next.js frontend.
+- [x] Automated Node.js or headless browser test executing a full handshake and chunk encryption/decryption sequence through the compiled Wasm module.

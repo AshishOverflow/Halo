@@ -1,0 +1,23 @@
+{
+  "name": "halo-monorepo",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Unified monorepo for Halo: Post-quantum peer-to-peer file transfer",
+  "scripts": {
+    "dev": "pnpm --filter web dev",
+    "build": "pnpm --filter web build",
+    "typecheck": "pnpm --filter web typecheck",
+    "lint": "pnpm --filter web lint",
+    "build:core": "node scripts/build-wasm.mjs",
+    "demo": "node examples/wasm_session_demo.mjs",
+    "demo:webrtc": "node examples/webrtc_transfer_demo.mjs",
+    "test:core": "cargo test",
+    "test:wasm": "pnpm --filter @halo/core test",
+    "test:relay": "go test ./server/relay/...",
+    "test:web": "pnpm --filter web test",
+    "test": "node scripts/test-all.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3"
+  }
+}
