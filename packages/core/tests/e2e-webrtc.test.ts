@@ -142,6 +142,7 @@ function createMockGoSignalingRelay(): Promise<{
     interface Session {
       id: string;
       peers: WebSocket[];
+      buffered: Array<{ data: any; isBinary: boolean; from: WebSocket }>;
     }
     const sessions = new Map<string, Session>();
 
@@ -156,7 +157,7 @@ function createMockGoSignalingRelay(): Promise<{
 
       let session = sessions.get(room);
       if (!session) {
-        session = { id: room, peers: [] };
+        session = { id: room, peers: [], buffered: [] };
         sessions.set(room, session);
       }
 
@@ -169,16 +170,31 @@ function createMockGoSignalingRelay(): Promise<{
       wss.handleUpgrade(req, socket, head, (ws) => {
         session!.peers.push(ws);
 
+        // Deliver any messages buffered before this peer joined
+        const toDeliver = session!.buffered.filter((b) => b.from !== ws);
+        session!.buffered = session!.buffered.filter((b) => b.from === ws);
+        for (const item of toDeliver) {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(item.data, { binary: item.isBinary });
+          }
+        }
+
         ws.on('message', (data, isBinary) => {
+          let delivered = false;
           for (const peer of session!.peers) {
             if (peer !== ws && peer.readyState === WebSocket.OPEN) {
               peer.send(data, { binary: isBinary });
+              delivered = true;
             }
+          }
+          if (!delivered) {
+            session!.buffered.push({ data, isBinary, from: ws });
           }
         });
 
         ws.on('close', () => {
           session!.peers = session!.peers.filter((p) => p !== ws);
+          session!.buffered = [];
           if (session!.peers.length === 0) {
             sessions.delete(room);
           }
@@ -212,6 +228,7 @@ function createMockGoSignalingRelay(): Promise<{
 // In-memory signaling bus matching Go Signaling Relay logic for sandbox compatibility
 class InMemorySignalingBus {
   private rooms = new Map<string, Set<any>>();
+  private buffered = new Map<string, Array<{ sender: any; data: any }>>();
 
   createWebSocketClass(): typeof WebSocket {
     const bus = this;
@@ -238,6 +255,7 @@ class InMemorySignalingBus {
         setTimeout(() => {
           this.readyState = 1;
           if (this.onopen) this.onopen({ type: 'open' });
+          bus.flushBuffered(this.room, this);
         }, 10);
       }
 
@@ -263,24 +281,50 @@ class InMemorySignalingBus {
     set.add(client);
   }
 
+  flushBuffered(room: string, client: any) {
+    const queue = this.buffered.get(room);
+    if (queue) {
+      const toDeliver = queue.filter((item) => item.sender !== client);
+      this.buffered.set(room, queue.filter((item) => item.sender === client));
+      for (const item of toDeliver) {
+        setTimeout(() => {
+          if (client.onmessage) client.onmessage({ data: item.data });
+        }, 0);
+      }
+    }
+  }
+
   leave(room: string, client: any) {
     const set = this.rooms.get(room);
     if (set) {
       set.delete(client);
-      if (set.size === 0) this.rooms.delete(room);
+      if (set.size === 0) {
+        this.rooms.delete(room);
+        this.buffered.delete(room);
+      }
     }
   }
 
   broadcast(room: string, sender: any, data: any) {
     const set = this.rooms.get(room);
+    let delivered = false;
     if (set) {
       for (const peer of set) {
         if (peer !== sender && peer.readyState === 1) {
+          delivered = true;
           setTimeout(() => {
             if (peer.onmessage) peer.onmessage({ data });
           }, 0);
         }
       }
+    }
+    if (!delivered) {
+      let queue = this.buffered.get(room);
+      if (!queue) {
+        queue = [];
+        this.buffered.set(room, queue);
+      }
+      queue.push({ sender, data });
     }
   }
 }
@@ -526,6 +570,71 @@ describe('Seam 4: Two-Tab End-to-End PQC WebRTC Integration', () => {
       expect(bobSession.state).toBe('Completed');
     } finally {
       // 13. Teardown and memory zeroization
+      aliceAdapter.close();
+      bobAdapter.close();
+      aliceSignaling.close();
+      bobSignaling.close();
+    }
+  });
+
+  it('completes PQC envelope handshake when sender initiates before receiver connects', async () => {
+    const { sessionId, roomSecret } = HaloSession.generateSessionParameters();
+
+    const aliceSession = await HaloSession.createInitiator({ sessionId, roomSecret });
+    const bobSession = await HaloSession.createResponder(sessionId, roomSecret);
+
+    const bus = new InMemorySignalingBus();
+    const wsClass = bus.createWebSocketClass();
+
+    // 1. Alice connects to signaling
+    const aliceSignaling = new SignalingClient({
+      url: 'ws://in-memory/ws',
+      sessionId,
+      WebSocketClass: wsClass,
+    });
+    await aliceSignaling.connect();
+
+    const loopback = createLoopbackPeerConnectionPair();
+    const aliceAdapter = new WebRTCAdapter({
+      session: aliceSession,
+      signaling: aliceSignaling,
+      peerConnectionFactory: loopback.aliceFactory,
+    });
+
+    // 2. Alice immediately initiates before Bob connects (this buffers offer on relay)
+    await aliceAdapter.initiate();
+
+    // 3. Bob connects later
+    const bobSignaling = new SignalingClient({
+      url: 'ws://in-memory/ws',
+      sessionId,
+      WebSocketClass: wsClass,
+    });
+    await bobSignaling.connect();
+
+    const bobAdapter = new WebRTCAdapter({
+      session: bobSession,
+      signaling: bobSignaling,
+      peerConnectionFactory: loopback.bobFactory,
+    });
+
+    try {
+      await bobAdapter.listen();
+
+      // 4. Verify both peers reach VerifyingSAS
+      await vi.waitFor(
+        () => {
+          expect(aliceSession.state).toBe('VerifyingSAS');
+          expect(bobSession.state).toBe('VerifyingSAS');
+        },
+        { timeout: 3000, interval: 30 }
+      );
+
+      const sasAlice = aliceAdapter.getSAS();
+      const sasBob = bobAdapter.getSAS();
+      expect(sasAlice.emojis).toEqual(sasBob.emojis);
+      expect(sasAlice.digits).toBe(sasBob.digits);
+    } finally {
       aliceAdapter.close();
       bobAdapter.close();
       aliceSignaling.close();

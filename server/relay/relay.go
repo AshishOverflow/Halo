@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"log"
 	"net/http"
 	"sync"
 	"time"
@@ -31,13 +32,23 @@ func (p *peer) close() error {
 	return p.conn.Close()
 }
 
+type bufferedMessage struct {
+	msgType int
+	data    []byte
+	from    *peer
+}
+
+// maxBufferedMessages limits how many signaling envelopes can be queued while waiting for a peer to join.
+const maxBufferedMessages = 256
+
 type session struct {
-	id     string
-	peers  []*peer
-	count  int
-	timer  *time.Timer
-	closed bool
-	mu     sync.Mutex
+	id       string
+	peers    []*peer
+	buffered []bufferedMessage
+	count    int
+	timer    *time.Timer
+	closed   bool
+	mu       sync.Mutex
 }
 
 func (s *session) touch(ttl time.Duration) {
@@ -58,6 +69,7 @@ func (s *session) close() {
 	if s.timer != nil {
 		s.timer.Stop()
 	}
+	s.buffered = nil
 	peers := make([]*peer, len(s.peers))
 	copy(peers, s.peers)
 	s.peers = nil
@@ -152,6 +164,8 @@ func (r *Relay) handleWebSocket(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
+	log.Printf("[relay] Connection request from %s for room: %s", req.RemoteAddr, room)
+
 	r.mu.Lock()
 	s, exists := r.sessions[room]
 	if !exists {
@@ -165,15 +179,18 @@ func (r *Relay) handleWebSocket(w http.ResponseWriter, req *http.Request) {
 	if s.count >= 2 {
 		s.mu.Unlock()
 		r.mu.Unlock()
+		log.Printf("[relay] Rejected connection for room %s: session full (2 peers already connected)", room)
 		http.Error(w, "session full: maximum 2 peers allowed", http.StatusConflict)
 		return
 	}
 	s.count++
+	currentCount := s.count
 	s.mu.Unlock()
 	r.mu.Unlock()
 
 	conn, err := r.upgrader.Upgrade(w, req, nil)
 	if err != nil {
+		log.Printf("[relay] WebSocket upgrade error for room %s: %v", room, err)
 		s.mu.Lock()
 		s.count--
 		empty := s.count == 0
@@ -187,13 +204,40 @@ func (r *Relay) handleWebSocket(w http.ResponseWriter, req *http.Request) {
 	p := &peer{conn: conn}
 	s.mu.Lock()
 	s.peers = append(s.peers, p)
+
+	log.Printf("[relay] Peer joined room %s (active peers: %d)", room, currentCount)
+
+	var toDeliver []bufferedMessage
+	var remaining []bufferedMessage
+	for _, bm := range s.buffered {
+		if bm.from != p {
+			toDeliver = append(toDeliver, bm)
+		} else {
+			remaining = append(remaining, bm)
+		}
+	}
+	s.buffered = remaining
 	s.mu.Unlock()
 	s.touch(r.ttl)
 
 	defer func() {
+		log.Printf("[relay] Peer disconnected from room %s, cleaning up session", room)
 		_ = p.close()
 		r.purgeSession(s)
 	}()
+
+	if len(toDeliver) > 0 {
+		log.Printf("[relay] Delivering %d buffered envelope(s) to new peer in room %s", len(toDeliver), room)
+		p.sendMu.Lock()
+		for _, bm := range toDeliver {
+			if err := p.conn.WriteMessage(bm.msgType, bm.data); err != nil {
+				log.Printf("[relay] Error flushing buffered message to peer in room %s: %v", room, err)
+				p.sendMu.Unlock()
+				return
+			}
+		}
+		p.sendMu.Unlock()
+	}
 
 	for {
 		msgType, msg, err := conn.ReadMessage()
@@ -211,10 +255,22 @@ func (r *Relay) handleWebSocket(w http.ResponseWriter, req *http.Request) {
 				break
 			}
 		}
-		s.mu.Unlock()
-
 		if recipient != nil {
+			s.mu.Unlock()
+			log.Printf("[relay] Forwarding envelope (%d bytes) to peer in room %s", len(msg), room)
 			_ = recipient.writeMessage(msgType, msg)
+		} else {
+			if len(s.buffered) < maxBufferedMessages {
+				s.buffered = append(s.buffered, bufferedMessage{
+					msgType: msgType,
+					data:    msg,
+					from:    p,
+				})
+				log.Printf("[relay] Buffered envelope (%d bytes) for absent peer in room %s (total buffered: %d)", len(msg), room, len(s.buffered))
+			} else {
+				log.Printf("[relay] Warning: Buffer full for room %s, dropping envelope", room)
+			}
+			s.mu.Unlock()
 		}
 	}
 }

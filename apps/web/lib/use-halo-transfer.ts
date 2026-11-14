@@ -67,6 +67,17 @@ function hexToBytes(hex: string): Uint8Array {
   return bytes;
 }
 
+function getDefaultRelayUrl(): string {
+  if (process.env.NEXT_PUBLIC_RELAY_URL) {
+    return process.env.NEXT_PUBLIC_RELAY_URL;
+  }
+  if (typeof window !== "undefined" && window.location.hostname) {
+    const host = window.location.hostname;
+    return `ws://${host}:8080/ws`;
+  }
+  return "ws://127.0.0.1:8080/ws";
+}
+
 const CHUNK_SIZE = 64 * 1024; // 64 KiB bounded chunks
 
 async function readFileSlice(file: File, start: number, end: number): Promise<Uint8Array> {
@@ -192,8 +203,8 @@ export class HaloTransferCoordinator {
       this.credentials = { sessionId, roomSecretHex };
       this.shareableUrl = formatShareableUrl(baseUrl, this.credentials);
 
-      const defaultRelayUrl =
-        process.env.NEXT_PUBLIC_RELAY_URL || "ws://127.0.0.1:8080/ws";
+      const defaultRelayUrl = getDefaultRelayUrl();
+      console.log(`[halo] Initiating transfer session ${sessionId} via relay ${defaultRelayUrl}`);
 
       this.signaling = this.config.signalingFactory
         ? this.config.signalingFactory(defaultRelayUrl, sessionId)
@@ -201,8 +212,6 @@ export class HaloTransferCoordinator {
             url: defaultRelayUrl,
             sessionId,
           });
-
-      await this.signaling.connect();
 
       this.session = this.config.sessionFactory
         ? await this.config.sessionFactory("initiator", sessionId, roomSecret)
@@ -228,8 +237,11 @@ export class HaloTransferCoordinator {
       this.status = "sharing";
       this.notify();
 
+      await this.signaling.connect();
+      console.log(`[halo] Sender connected to signaling relay, sending PQC offer`);
       await this.adapter.initiate();
     } catch (err: any) {
+      console.error("[halo] Sender initialization failed:", err);
       this.fail(err);
     }
   }
@@ -245,8 +257,8 @@ export class HaloTransferCoordinator {
     this.notify();
 
     try {
-      const defaultRelayUrl =
-        process.env.NEXT_PUBLIC_RELAY_URL || "ws://127.0.0.1:8080/ws";
+      const defaultRelayUrl = getDefaultRelayUrl();
+      console.log(`[halo] Connecting receiver to signaling relay at ${defaultRelayUrl} for room ${this.credentials.sessionId}`);
 
       this.signaling = this.config.signalingFactory
         ? this.config.signalingFactory(defaultRelayUrl, this.credentials.sessionId)
@@ -254,8 +266,6 @@ export class HaloTransferCoordinator {
             url: defaultRelayUrl,
             sessionId: this.credentials.sessionId,
           });
-
-      await this.signaling.connect();
 
       const roomSecret = hexToBytes(this.credentials.roomSecretHex);
       this.session = this.config.sessionFactory
@@ -279,8 +289,13 @@ export class HaloTransferCoordinator {
 
       this.setupAdapterListeners();
 
+      // Listen before connecting so incoming envelopes from the relay are immediately dispatched
       await this.adapter.listen();
+
+      await this.signaling.connect();
+      console.log(`[halo] Receiver connected to signaling relay, awaiting PQC offer`);
     } catch (err: any) {
+      console.error("[halo] Receiver initialization failed:", err);
       this.fail(err);
     }
   }

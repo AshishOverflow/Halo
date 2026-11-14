@@ -324,3 +324,69 @@ func TestEndToEndSignalingRelayIntegration(t *testing.T) {
 	}
 	defer newClient2.Close()
 }
+
+func TestBufferedSignalingBeforePeerJoins(t *testing.T) {
+	r := NewRelay(":0")
+	server := httptest.NewServer(r.Handler())
+	defer server.Close()
+
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws?room=buffered-test-session"
+
+	// 1. Client A (Sender) connects first
+	connA, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("client A failed to dial: %v", err)
+	}
+	defer connA.Close()
+
+	// 2. Client A sends offer and ICE candidates while Client B is not yet connected
+	offerMsg := `{"type":"offer","payload":{"sdp":"v=0\r\no=alice..."}}`
+	if err := connA.WriteMessage(websocket.TextMessage, []byte(offerMsg)); err != nil {
+		t.Fatalf("client A failed to write offer: %v", err)
+	}
+
+	candMsg := `{"type":"candidate","payload":{"candidate":"candidate:1 1 UDP..."}}`
+	if err := connA.WriteMessage(websocket.TextMessage, []byte(candMsg)); err != nil {
+		t.Fatalf("client A failed to write candidate: %v", err)
+	}
+
+	// 3. Client B (Receiver) connects after messages were sent
+	connB, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	if err != nil {
+		t.Fatalf("client B failed to dial: %v", err)
+	}
+	defer connB.Close()
+
+	// 4. Client B should immediately receive both buffered messages in order
+	_ = connB.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, msg1, err := connB.ReadMessage()
+	if err != nil {
+		t.Fatalf("client B failed to read 1st buffered message: %v", err)
+	}
+	if string(msg1) != offerMsg {
+		t.Errorf("expected %s, got %s", offerMsg, string(msg1))
+	}
+
+	_, msg2, err := connB.ReadMessage()
+	if err != nil {
+		t.Fatalf("client B failed to read 2nd buffered message: %v", err)
+	}
+	if string(msg2) != candMsg {
+		t.Errorf("expected %s, got %s", candMsg, string(msg2))
+	}
+
+	// 5. Client B replies with answer, Client A receives it directly
+	answerMsg := `{"type":"answer","payload":{"sdp":"v=0\r\no=bob..."}}`
+	if err := connB.WriteMessage(websocket.TextMessage, []byte(answerMsg)); err != nil {
+		t.Fatalf("client B failed to write answer: %v", err)
+	}
+
+	_ = connA.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, msgAnswer, err := connA.ReadMessage()
+	if err != nil {
+		t.Fatalf("client A failed to read answer: %v", err)
+	}
+	if string(msgAnswer) != answerMsg {
+		t.Errorf("expected %s, got %s", answerMsg, string(msgAnswer))
+	}
+}

@@ -50,9 +50,27 @@ fs.mkdirSync(wasmDir, { recursive: true });
 fs.mkdirSync(distDir, { recursive: true });
 fs.mkdirSync(webAppPublicDir, { recursive: true });
 
-fs.writeFileSync(path.join(wasmDir, "halo_core.wasm"), wasmBytes);
-fs.writeFileSync(path.join(distDir, "halo_core.wasm"), wasmBytes);
-fs.writeFileSync(path.join(webAppPublicDir, "halo_core.wasm"), wasmBytes);
+function safeWriteFile(filePath, content) {
+  try {
+    if (fs.existsSync(filePath)) {
+      const existing = fs.readFileSync(filePath);
+      if (Buffer.isBuffer(content) ? existing.equals(content) : existing.toString() === content) {
+        return;
+      }
+    }
+    fs.writeFileSync(filePath, content);
+  } catch (err) {
+    if (err.code === "EPERM" && fs.existsSync(filePath)) {
+      console.warn(`[warn] Could not overwrite ${filePath} due to lock; existing file retained.`);
+    } else {
+      throw err;
+    }
+  }
+}
+
+safeWriteFile(path.join(wasmDir, "halo_core.wasm"), wasmBytes);
+safeWriteFile(path.join(distDir, "halo_core.wasm"), wasmBytes);
+safeWriteFile(path.join(webAppPublicDir, "halo_core.wasm"), wasmBytes);
 
 // 4. Generate embedded base64 TypeScript loader
 console.log(`[3/4] Generating embedded base64 Wasm module for zero-asset runtimes...`);
@@ -81,7 +99,7 @@ export function getEmbeddedWasmBytes(): Uint8Array {
 }
 `;
 
-fs.writeFileSync(path.join(corePkgDir, "src/wasm-embedded.ts"), embeddedTs);
+safeWriteFile(path.join(corePkgDir, "src/wasm-embedded.ts"), embeddedTs);
 
 // 5. Build TypeScript declarations & JavaScript
 console.log(`[4/4] Compiling TypeScript types and package distributions...`);

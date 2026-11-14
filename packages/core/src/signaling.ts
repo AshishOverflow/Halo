@@ -26,6 +26,7 @@ export class SignalingClient {
   private readonly wsClass: typeof WebSocket;
   private ws: WebSocket | null = null;
   private envelopeListeners: Set<EnvelopeListener> = new Set();
+  private bufferedEnvelopes: SignalingEnvelope[] = [];
   private errorListeners: Set<ErrorListener> = new Set();
   private closeListeners: Set<CloseListener> = new Set();
 
@@ -107,11 +108,15 @@ export class SignalingClient {
                 ? event.data
                 : new TextDecoder().decode(event.data as ArrayBuffer);
             const envelope = JSON.parse(dataStr) as SignalingEnvelope;
-            for (const listener of this.envelopeListeners) {
-              try {
-                listener(envelope);
-              } catch (e) {
-                console.error('Error in SignalingClient envelope listener:', e);
+            if (this.envelopeListeners.size === 0) {
+              this.bufferedEnvelopes.push(envelope);
+            } else {
+              for (const listener of this.envelopeListeners) {
+                try {
+                  listener(envelope);
+                } catch (e) {
+                  console.error('Error in SignalingClient envelope listener:', e);
+                }
               }
             }
           } catch (err) {
@@ -139,6 +144,20 @@ export class SignalingClient {
    */
   public onEnvelope(listener: EnvelopeListener): () => void {
     this.envelopeListeners.add(listener);
+
+    // Flush any envelopes buffered prior to listener registration
+    if (this.bufferedEnvelopes.length > 0) {
+      const pending = [...this.bufferedEnvelopes];
+      this.bufferedEnvelopes = [];
+      for (const env of pending) {
+        try {
+          listener(env);
+        } catch (e) {
+          console.error('Error in SignalingClient buffered envelope dispatch:', e);
+        }
+      }
+    }
+
     return () => this.envelopeListeners.delete(listener);
   }
 
