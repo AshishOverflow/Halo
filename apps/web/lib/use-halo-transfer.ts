@@ -72,8 +72,12 @@ function getDefaultRelayUrl(): string {
     return process.env.NEXT_PUBLIC_RELAY_URL;
   }
   if (typeof window !== "undefined" && window.location.hostname) {
+    const isHttps = window.location.protocol === "https:";
+    const scheme = isHttps ? "wss:" : "ws:";
     const host = window.location.hostname;
-    return `ws://${host}:8080/ws`;
+    // In production HTTPS, reverse proxies generally terminate SSL on standard port 443
+    const port = isHttps ? "" : ":8080";
+    return `${scheme}//${host}${port}/ws`;
   }
   return "ws://127.0.0.1:8080/ws";
 }

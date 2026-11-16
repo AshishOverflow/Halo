@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: halo-signaling-relay
+    env: docker
+    dockerfilePath: ./server/relay/Dockerfile
+    dockerContext: ./server/relay
+    plan: free
+    healthCheckPath: /healthz
+    autoDeploy: true

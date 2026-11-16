@@ -64,6 +64,7 @@ export function ShareModal({ shareableUrl, onCancel }: ShareModalProps) {
       {/* QR Code */}
       <div className="flex justify-center p-3 bg-white rounded-xl w-fit mx-auto shadow-inner">
         {qrDataUrl ? (
+          /* eslint-disable-next-line @next/next/no-img-element */
           <img
             src={qrDataUrl}
             alt="Scan QR code for direct P2P transfer"

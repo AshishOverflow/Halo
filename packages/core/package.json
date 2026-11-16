@@ -19,6 +19,7 @@
   ],
   "scripts": {
     "build": "node ../../scripts/build-wasm.mjs",
+    "build:ts": "tsc",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
