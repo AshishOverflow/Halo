@@ -8,6 +8,7 @@ node_modules/
 out/
 build/
 dist/
+!packages/core/dist/
 *.tsbuildinfo
 next-env.d.ts
 

@@ -64,3 +64,13 @@ pnpm test
 | **Web App** | Lint | `pnpm lint` (or `pnpm --filter web lint`) |
 | **Web App** | Production build | `pnpm build` (or `pnpm --filter web build`) |
 | **Web App** | Dev server | `pnpm dev` (or `pnpm --filter web dev`) |
+
+---
+
+## Public Hosting & Deployment
+
+To deploy Halo publicly:
+1. **Go Signaling Relay**: Deploy with Docker on [Render](https://render.com), [Railway](https://railway.app), or [Fly.io](https://fly.io) using [`render.yaml`](./render.yaml), [`server/relay/Dockerfile`](./server/relay/Dockerfile), or [`server/relay/fly.toml`](./server/relay/fly.toml).
+2. **Next.js Web App**: Deploy to [Vercel](https://vercel.com) using [`vercel.json`](./vercel.json) and set `NEXT_PUBLIC_RELAY_URL=wss://<your-relay-host>/ws`.
+
+See the complete step-by-step guide in [`docs/deployment.md`](./docs/deployment.md).
