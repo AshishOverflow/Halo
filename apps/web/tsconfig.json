@@ -24,9 +24,6 @@
     "paths": {
       "@/*": [
         "./*"
-      ],
-      "@halo/core": [
-        "../../packages/core/src/index.ts"
       ]
     },
     "incremental": false

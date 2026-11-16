@@ -5,7 +5,7 @@
   "description": "Unified monorepo for Halo: Post-quantum peer-to-peer file transfer",
   "scripts": {
     "dev": "pnpm --filter web dev",
-    "build": "pnpm --filter web build",
+    "build": "pnpm --filter @halo/core build:ts && pnpm --filter web build",
     "typecheck": "pnpm --filter web typecheck",
     "lint": "pnpm --filter web lint",
     "build:core": "node scripts/build-wasm.mjs",
