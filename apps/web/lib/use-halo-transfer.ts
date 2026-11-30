@@ -41,6 +41,7 @@ export interface TransferMetrics {
   percentage: number;
   speedMBs: number;
   timeRemainingSec: number;
+  isStalled?: boolean;
 }
 
 export interface HaloTransferConfig {
@@ -82,7 +83,28 @@ function getDefaultRelayUrl(): string {
   return "ws://127.0.0.1:8080/ws";
 }
 
-const CHUNK_SIZE = 64 * 1024; // 64 KiB bounded chunks
+const CHUNK_SIZE = 32 * 1024; // 32 KiB bounded chunks (safely under 64 KiB SCTP limit after framing + AEAD)
+const STALL_TIMEOUT_MS = 10_000;
+
+function getDefaultRtcConfig(): RTCConfiguration | undefined {
+  const turnUrl = process.env.NEXT_PUBLIC_TURN_URL;
+  if (!turnUrl) return undefined;
+
+  const iceServers: RTCIceServer[] = [
+    { urls: "stun:stun.l.google.com:19302" },
+    { urls: "stun:global.stun.twilio.com:3478" },
+    {
+      urls: turnUrl,
+      ...(process.env.NEXT_PUBLIC_TURN_USERNAME
+        ? { username: process.env.NEXT_PUBLIC_TURN_USERNAME }
+        : {}),
+      ...(process.env.NEXT_PUBLIC_TURN_CREDENTIAL
+        ? { credential: process.env.NEXT_PUBLIC_TURN_CREDENTIAL }
+        : {}),
+    },
+  ];
+  return { iceServers };
+}
 
 async function readFileSlice(file: File, start: number, end: number): Promise<Uint8Array> {
   const slice = file.slice(start, end);
@@ -123,6 +145,7 @@ export class HaloTransferCoordinator {
     percentage: 0,
     speedMBs: 0,
     timeRemainingSec: 0,
+    isStalled: false,
   };
   public error: string | null = null;
   public completedResult?: FileSinkResult;
@@ -144,6 +167,10 @@ export class HaloTransferCoordinator {
   private wireEventQueue: Promise<void> = Promise.resolve();
   private manifestAckResolvers: Array<() => void> = [];
   private sinkOpeningPromise: Promise<void> | null = null;
+  private nextSendSeq = 1;
+  private pendingAckBytes = new Map<number, number>();
+  private lastProgressTime = 0;
+  private stallCheckTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(config: HaloTransferConfig = {}) {
     this.config = config;
@@ -237,6 +264,7 @@ export class HaloTransferCoordinator {
         : new WebRTCAdapter({
             session: this.session!,
             signaling: this.signaling,
+            rtcConfig: getDefaultRtcConfig(),
           });
 
       this.setupAdapterListeners();
@@ -292,6 +320,7 @@ export class HaloTransferCoordinator {
         : new WebRTCAdapter({
             session: this.session!,
             signaling: this.signaling,
+            rtcConfig: getDefaultRtcConfig(),
           });
 
       this.setupAdapterListeners();
@@ -374,12 +403,51 @@ export class HaloTransferCoordinator {
     }
   }
 
+  private startStallMonitor(): void {
+    this.stopStallMonitor();
+    this.lastProgressTime = Date.now();
+    this.stallCheckTimer = setInterval(() => {
+      if (this.status !== "streaming") {
+        this.stopStallMonitor();
+        return;
+      }
+      const stalled = Date.now() - this.lastProgressTime >= STALL_TIMEOUT_MS;
+      if (stalled !== Boolean(this.metrics.isStalled)) {
+        this.metrics = { ...this.metrics, isStalled: stalled };
+        this.notify();
+      }
+    }, 1000);
+  }
+
+  private stopStallMonitor(): void {
+    if (this.stallCheckTimer !== null) {
+      clearInterval(this.stallCheckTimer);
+      this.stallCheckTimer = null;
+    }
+  }
+
   private setupAdapterListeners(): void {
     if (!this.adapter) return;
 
+    if (typeof this.adapter.onError === "function") {
+      this.adapter.onError((err: Error) => {
+        if (this.status === "streaming" || this.status === "verifying_sas" || this.status === "connecting" || this.status === "sharing") {
+          this.fail(err);
+        }
+      });
+    }
+
     this.adapter.onWireEvent((event: ReceiverEvent) => {
       if (event.type === "TransferComplete") {
+        this.stopStallMonitor();
         this.notifyManifestAck();
+        this.metrics = {
+          ...this.metrics,
+          bytesTransferred: this.metrics.totalBytes,
+          percentage: 100,
+          timeRemainingSec: 0,
+          isStalled: false,
+        };
         this.status = "completed";
         if (this.adapter) {
           this.adapter.close();
@@ -389,6 +457,7 @@ export class HaloTransferCoordinator {
       }
 
       if (event.type === "Cancelled") {
+        this.stopStallMonitor();
         this.notifyManifestAck();
         this.status = "cancelled";
         if (this.adapter) {
@@ -401,6 +470,12 @@ export class HaloTransferCoordinator {
       if (event.type === "CheckpointAck") {
         if (event.sequence_number === 0) {
           this.notifyManifestAck();
+        } else {
+          const ackedBytes = this.pendingAckBytes.get(event.sequence_number);
+          if (ackedBytes !== undefined) {
+            this.pendingAckBytes.delete(event.sequence_number);
+            this.updateMetrics(ackedBytes);
+          }
         }
         return;
       }
@@ -492,6 +567,7 @@ export class HaloTransferCoordinator {
     this.status = "streaming";
     this.streamStartTime = Date.now();
     this.lastMetricTime = this.streamStartTime;
+    this.startStallMonitor();
     this.notify();
 
     if (this.role === "sender") {
@@ -535,9 +611,10 @@ export class HaloTransferCoordinator {
 
         const end = Math.min(offset + CHUNK_SIZE, staged.file.size);
         const chunk = await readFileSlice(staged.file, offset, end);
+        const seq = this.nextSendSeq++;
+        this.pendingAckBytes.set(seq, chunk.byteLength);
         await this.adapter.sendChunk(chunk);
 
-        this.updateMetrics(chunk.byteLength);
         chunk.fill(0); // Zeroize plaintext chunk buffer immediately after dispatch
         offset = end;
       }
@@ -546,6 +623,8 @@ export class HaloTransferCoordinator {
 
   private updateMetrics(addedBytes: number): void {
     this.metrics.bytesTransferred += addedBytes;
+    this.lastProgressTime = Date.now();
+    this.metrics.isStalled = false;
 
     const now = Date.now();
     const elapsedSeconds = (now - this.streamStartTime) / 1000;
@@ -573,6 +652,7 @@ export class HaloTransferCoordinator {
   }
 
   public async cancel(): Promise<void> {
+    this.stopStallMonitor();
     this.status = "cancelled";
     this.notifyManifestAck();
     if (this.currentSink) {
@@ -592,6 +672,7 @@ export class HaloTransferCoordinator {
 
   private fail(err: Error): void {
     console.error("Transfer error:", err);
+    this.stopStallMonitor();
     this.error = err.message || "An error occurred during transfer";
     this.status = "failed";
     if (this.config.onError) {

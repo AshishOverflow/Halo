@@ -29,6 +29,7 @@ export class DataChannelFlowController {
   private pendingDrainResolvers: Array<() => void> = [];
   private pendingDrainRejecters: Array<(err: Error) => void> = [];
   private isListeningForDrain = false;
+  private drainPollTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(dataChannel: RTCDataChannel, options?: FlowControllerOptions) {
     this.dataChannel = dataChannel;
@@ -87,12 +88,24 @@ export class DataChannelFlowController {
       } else {
         (this.dataChannel as any).onbufferedamountlow = this.onBufferedAmountLow;
       }
+      // Fallback poll for browsers (e.g. Safari) where bufferedamountlow may not fire reliably
+      this.drainPollTimer = setInterval(() => {
+        if (this.dataChannel.readyState !== 'open') {
+          this.onChannelClosedOrErrored();
+        } else if (this.dataChannel.bufferedAmount <= this.lowWatermark) {
+          this.onBufferedAmountLow();
+        }
+      }, 100);
     }
   }
 
   private detachDrainListener(): void {
     if (this.isListeningForDrain) {
       this.isListeningForDrain = false;
+      if (this.drainPollTimer !== null) {
+        clearInterval(this.drainPollTimer);
+        this.drainPollTimer = null;
+      }
       if (this.dataChannel.removeEventListener) {
         this.dataChannel.removeEventListener('bufferedamountlow', this.onBufferedAmountLow);
       } else if ((this.dataChannel as any).onbufferedamountlow === this.onBufferedAmountLow) {

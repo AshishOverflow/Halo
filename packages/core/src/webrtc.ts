@@ -20,6 +20,7 @@ export interface WebRTCAdapterOptions {
 }
 
 export type WireEventListener = (event: ReceiverEvent) => void;
+export type WebRTCErrorListener = (err: Error) => void;
 
 /**
  * Default STUN/TURN configuration for peer-to-peer NAT traversal.
@@ -51,6 +52,8 @@ export class WebRTCAdapter {
   private pendingWireFrames: Uint8Array[] = [];
   private unsubscribeSignaling: (() => void) | null = null;
   private wireEventListeners: Set<WireEventListener> = new Set();
+  private errorListeners: Set<WebRTCErrorListener> = new Set();
+  private isClosedIntentionally = false;
 
   private dcOpenResolvers: Array<(fc: DataChannelFlowController) => void> = [];
   private dcOpenRejecters: Array<(err: Error) => void> = [];
@@ -164,6 +167,21 @@ export class WebRTCAdapter {
       this.setupDataChannel(event.channel);
     };
 
+    const handleConnectionFailure = (state: string, source: string) => {
+      if (this.isClosedIntentionally) return;
+      if (state === 'failed' || state === 'closed') {
+        this.emitError(new Error(`WebRTC ${source} ${state}`));
+      }
+    };
+
+    pc.onconnectionstatechange = () => {
+      handleConnectionFailure(pc.connectionState, 'connection');
+    };
+
+    pc.oniceconnectionstatechange = () => {
+      handleConnectionFailure(pc.iceConnectionState, 'ICE connection');
+    };
+
     return pc;
   }
 
@@ -183,11 +201,15 @@ export class WebRTCAdapter {
     };
 
     dc.onerror = (err) => {
+      const error = new Error(`RTCDataChannel error: ${err}`);
       const rejecters = [...this.dcOpenRejecters];
       this.dcOpenResolvers = [];
       this.dcOpenRejecters = [];
       for (const reject of rejecters) {
-        reject(new Error(`RTCDataChannel error: ${err}`));
+        reject(error);
+      }
+      if (!this.isClosedIntentionally && rejecters.length === 0) {
+        this.emitError(error);
       }
     };
 
@@ -197,6 +219,9 @@ export class WebRTCAdapter {
       this.dcOpenRejecters = [];
       for (const reject of rejecters) {
         reject(new Error('RTCDataChannel closed before opening'));
+      }
+      if (!this.isClosedIntentionally && rejecters.length === 0) {
+        this.emitError(new Error('RTCDataChannel closed unexpectedly during transfer'));
       }
     };
 
@@ -234,6 +259,7 @@ export class WebRTCAdapter {
       }
     } catch (err) {
       console.error('Failed to process incoming wire frame:', err);
+      this.emitError(err instanceof Error ? err : new Error(String(err)));
     }
   }
 
@@ -382,6 +408,24 @@ export class WebRTCAdapter {
   }
 
   /**
+   * Registers a listener for unexpected connection, DataChannel, or frame decryption errors.
+   */
+  public onError(listener: WebRTCErrorListener): () => void {
+    this.errorListeners.add(listener);
+    return () => this.errorListeners.delete(listener);
+  }
+
+  private emitError(err: Error): void {
+    for (const listener of this.errorListeners) {
+      try {
+        listener(err);
+      } catch (e) {
+        console.error('Error in WebRTC error listener:', e);
+      }
+    }
+  }
+
+  /**
    * Sender: Encrypts and sends Session Manifest over the flow-controlled DataChannel.
    */
   public async sendManifest(manifest: SessionManifest): Promise<void> {
@@ -474,6 +518,7 @@ export class WebRTCAdapter {
    * Closes DataChannel, RTCPeerConnection, signaling listeners, and zeroizes Wasm session.
    */
   public close(): void {
+    this.isClosedIntentionally = true;
     if (this.unsubscribeSignaling) {
       this.unsubscribeSignaling();
       this.unsubscribeSignaling = null;
