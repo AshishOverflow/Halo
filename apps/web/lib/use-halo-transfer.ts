@@ -168,6 +168,7 @@ export class HaloTransferCoordinator {
   private manifestAckResolvers: Array<() => void> = [];
   private sinkOpeningPromise: Promise<void> | null = null;
   private nextSendSeq = 1;
+  private expectedReceiveSeq = 1;
   private pendingAckBytes = new Map<number, number>();
   private lastProgressTime = 0;
   private stallCheckTimer: ReturnType<typeof setInterval> | null = null;
@@ -505,6 +506,13 @@ export class HaloTransferCoordinator {
         await this.adapter.sendCheckpointAck(0);
       }
     } else if (event.type === "ChunkReceived") {
+      if (event.sequence_number !== this.expectedReceiveSeq) {
+        throw new Error(
+          `Missing or out-of-order chunk: expected sequence ${this.expectedReceiveSeq}, got ${event.sequence_number}`
+        );
+      }
+      this.expectedReceiveSeq++;
+
       if (!this.currentSink && this.sinkOpeningPromise) {
         await this.sinkOpeningPromise;
       }

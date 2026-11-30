@@ -53,6 +53,7 @@ describe("Seam 3: Halo Transfer Orchestrator & Reactive Metrics", () => {
       }),
       sendManifest: vi.fn().mockResolvedValue(undefined),
       sendChunk: vi.fn().mockResolvedValue(undefined),
+      sendCheckpointAck: vi.fn().mockResolvedValue(undefined),
       sendTransferComplete: vi.fn().mockResolvedValue(undefined),
       cancel: vi.fn().mockResolvedValue(undefined),
       close: vi.fn(),
@@ -192,5 +193,51 @@ describe("Seam 3: Halo Transfer Orchestrator & Reactive Metrics", () => {
     mockAdapter._onError(new Error("RTCDataChannel closed unexpectedly during transfer"));
     expect(onError).toHaveBeenCalledTimes(1);
     expect(coordinator.error).toBe("RTCDataChannel closed unexpectedly during transfer");
+  });
+
+  it("fails fast on receiver when a chunk sequence gap is detected", async () => {
+    const onError = vi.fn();
+    const mockSink = {
+      mode: "memory-fallback" as const,
+      filename: "payload.bin",
+      bytesWritten: 0,
+      write: vi.fn().mockResolvedValue(undefined),
+      finalize: vi.fn().mockResolvedValue({
+        filename: "payload.bin",
+        bytesWritten: 100,
+        verifiedBlake3Hash: "hash",
+        mode: "memory-fallback" as const,
+      }),
+      abort: vi.fn().mockResolvedValue(undefined),
+    };
+
+    const coordinator = new HaloTransferCoordinator({
+      initialCredentials: { sessionId: "seq-gap-room", roomSecretHex: "aa".repeat(32) },
+      signalingFactory: () => mockSignaling,
+      sessionFactory: async () => mockSession,
+      adapterFactory: () => mockAdapter,
+      sinkFactory: async () => mockSink,
+      onError,
+    });
+
+    await coordinator.initReceiver();
+    mockSession._onStateChange("VerifyingSAS", "Handshaking");
+    await coordinator.confirmSAS();
+
+    mockAdapter._onWireEvent({
+      type: "ManifestReceived",
+      manifest: {
+        files: [{ name: "payload.bin", relative_path: "payload.bin", size: 200, blake3_hash: "hash" }],
+      },
+    });
+    mockAdapter._onWireEvent({
+      type: "ChunkReceived",
+      sequence_number: 2,
+      data: new Uint8Array(100),
+    });
+
+    await new Promise((r) => setTimeout(r, 20));
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(coordinator.error).toContain("expected sequence 1, got 2");
   });
 });

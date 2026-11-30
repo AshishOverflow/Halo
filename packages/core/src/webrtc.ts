@@ -57,6 +57,7 @@ export class WebRTCAdapter {
 
   private dcOpenResolvers: Array<(fc: DataChannelFlowController) => void> = [];
   private dcOpenRejecters: Array<(err: Error) => void> = [];
+  private disconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(options: WebRTCAdapterOptions) {
     this.session = options.session;
@@ -102,10 +103,10 @@ export class WebRTCAdapter {
   public async initiate(): Promise<void> {
     const pc = this.createPeerConnection();
 
-    // Create reliable, ordered DataChannel per ADR-0003: ordered: true, maxRetransmits: null
+    // Create reliable, ordered DataChannel per ADR-0003: omit maxRetransmits/maxPacketLifeTime
+    // (passing maxRetransmits: null coerces to 0 in WebIDL, disabling retransmissions)
     const dc = pc.createDataChannel('halo-transfer', {
       ordered: true,
-      maxRetransmits: null as any,
     });
     this.setupDataChannel(dc);
 
@@ -167,10 +168,29 @@ export class WebRTCAdapter {
       this.setupDataChannel(event.channel);
     };
 
+    const clearDisconnectTimer = () => {
+      if (this.disconnectTimer !== null) {
+        clearTimeout(this.disconnectTimer);
+        this.disconnectTimer = null;
+      }
+    };
+
     const handleConnectionFailure = (state: string, source: string) => {
       if (this.isClosedIntentionally) return;
       if (state === 'failed' || state === 'closed') {
+        clearDisconnectTimer();
         this.emitError(new Error(`WebRTC ${source} ${state}`));
+      } else if (state === 'disconnected') {
+        if (this.disconnectTimer === null) {
+          this.disconnectTimer = setTimeout(() => {
+            this.disconnectTimer = null;
+            if (!this.isClosedIntentionally) {
+              this.emitError(new Error(`WebRTC ${source} disconnected and did not recover`));
+            }
+          }, 15_000);
+        }
+      } else if (state === 'connected' || state === 'completed') {
+        clearDisconnectTimer();
       }
     };
 
@@ -519,6 +539,10 @@ export class WebRTCAdapter {
    */
   public close(): void {
     this.isClosedIntentionally = true;
+    if (this.disconnectTimer !== null) {
+      clearTimeout(this.disconnectTimer);
+      this.disconnectTimer = null;
+    }
     if (this.unsubscribeSignaling) {
       this.unsubscribeSignaling();
       this.unsubscribeSignaling = null;

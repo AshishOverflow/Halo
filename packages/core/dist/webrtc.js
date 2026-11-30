@@ -28,8 +28,11 @@ class WebRTCAdapter {
     pendingWireFrames = [];
     unsubscribeSignaling = null;
     wireEventListeners = new Set();
+    errorListeners = new Set();
+    isClosedIntentionally = false;
     dcOpenResolvers = [];
     dcOpenRejecters = [];
+    disconnectTimer = null;
     constructor(options) {
         this.session = options.session;
         this.signaling = options.signaling;
@@ -67,10 +70,10 @@ class WebRTCAdapter {
      */
     async initiate() {
         const pc = this.createPeerConnection();
-        // Create reliable, ordered DataChannel per ADR-0003: ordered: true, maxRetransmits: null
+        // Create reliable, ordered DataChannel per ADR-0003: omit maxRetransmits/maxPacketLifeTime
+        // (passing maxRetransmits: null coerces to 0 in WebIDL, disabling retransmissions)
         const dc = pc.createDataChannel('halo-transfer', {
             ordered: true,
-            maxRetransmits: null,
         });
         this.setupDataChannel(dc);
         // Subscribe to signaling envelopes
@@ -123,6 +126,39 @@ class WebRTCAdapter {
         pc.ondatachannel = (event) => {
             this.setupDataChannel(event.channel);
         };
+        const clearDisconnectTimer = () => {
+            if (this.disconnectTimer !== null) {
+                clearTimeout(this.disconnectTimer);
+                this.disconnectTimer = null;
+            }
+        };
+        const handleConnectionFailure = (state, source) => {
+            if (this.isClosedIntentionally)
+                return;
+            if (state === 'failed' || state === 'closed') {
+                clearDisconnectTimer();
+                this.emitError(new Error(`WebRTC ${source} ${state}`));
+            }
+            else if (state === 'disconnected') {
+                if (this.disconnectTimer === null) {
+                    this.disconnectTimer = setTimeout(() => {
+                        this.disconnectTimer = null;
+                        if (!this.isClosedIntentionally) {
+                            this.emitError(new Error(`WebRTC ${source} disconnected and did not recover`));
+                        }
+                    }, 15_000);
+                }
+            }
+            else if (state === 'connected' || state === 'completed') {
+                clearDisconnectTimer();
+            }
+        };
+        pc.onconnectionstatechange = () => {
+            handleConnectionFailure(pc.connectionState, 'connection');
+        };
+        pc.oniceconnectionstatechange = () => {
+            handleConnectionFailure(pc.iceConnectionState, 'ICE connection');
+        };
         return pc;
     }
     setupDataChannel(dc) {
@@ -139,11 +175,15 @@ class WebRTCAdapter {
             }
         };
         dc.onerror = (err) => {
+            const error = new Error(`RTCDataChannel error: ${err}`);
             const rejecters = [...this.dcOpenRejecters];
             this.dcOpenResolvers = [];
             this.dcOpenRejecters = [];
             for (const reject of rejecters) {
-                reject(new Error(`RTCDataChannel error: ${err}`));
+                reject(error);
+            }
+            if (!this.isClosedIntentionally && rejecters.length === 0) {
+                this.emitError(error);
             }
         };
         dc.onclose = () => {
@@ -152,6 +192,9 @@ class WebRTCAdapter {
             this.dcOpenRejecters = [];
             for (const reject of rejecters) {
                 reject(new Error('RTCDataChannel closed before opening'));
+            }
+            if (!this.isClosedIntentionally && rejecters.length === 0) {
+                this.emitError(new Error('RTCDataChannel closed unexpectedly during transfer'));
             }
         };
         dc.onmessage = (event) => {
@@ -168,10 +211,12 @@ class WebRTCAdapter {
     }
     processFrameOrBuffer(rawData) {
         if (this.session.state === 'VerifyingSAS') {
+            // Buffer wire frames arriving before local user confirms SAS
             this.pendingWireFrames.push(rawData);
             return;
         }
         try {
+            // Process incoming wire frame through Rust/Wasm decryption engine
             const receiverEvent = this.session.processIncomingFrame(rawData);
             for (const listener of this.wireEventListeners) {
                 try {
@@ -184,6 +229,7 @@ class WebRTCAdapter {
         }
         catch (err) {
             console.error('Failed to process incoming wire frame:', err);
+            this.emitError(err instanceof Error ? err : new Error(String(err)));
         }
     }
     setupSignalingSubscription() {
@@ -279,6 +325,7 @@ class WebRTCAdapter {
     }
     /**
      * Confirms SAS match and transitions state machine to Streaming.
+     * Drains any wire frames that arrived while verifying SAS.
      */
     confirmSAS() {
         this.session.confirmSAS();
@@ -311,6 +358,23 @@ class WebRTCAdapter {
     onWireEvent(listener) {
         this.wireEventListeners.add(listener);
         return () => this.wireEventListeners.delete(listener);
+    }
+    /**
+     * Registers a listener for unexpected connection, DataChannel, or frame decryption errors.
+     */
+    onError(listener) {
+        this.errorListeners.add(listener);
+        return () => this.errorListeners.delete(listener);
+    }
+    emitError(err) {
+        for (const listener of this.errorListeners) {
+            try {
+                listener(err);
+            }
+            catch (e) {
+                console.error('Error in WebRTC error listener:', e);
+            }
+        }
     }
     /**
      * Sender: Encrypts and sends Session Manifest over the flow-controlled DataChannel.
@@ -401,6 +465,11 @@ class WebRTCAdapter {
      * Closes DataChannel, RTCPeerConnection, signaling listeners, and zeroizes Wasm session.
      */
     close() {
+        this.isClosedIntentionally = true;
+        if (this.disconnectTimer !== null) {
+            clearTimeout(this.disconnectTimer);
+            this.disconnectTimer = null;
+        }
         if (this.unsubscribeSignaling) {
             this.unsubscribeSignaling();
             this.unsubscribeSignaling = null;
