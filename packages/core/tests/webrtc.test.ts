@@ -149,7 +149,7 @@ describe('Seam 3: WebRTCAdapter Lifecycle & Handshake Integration', () => {
     expect(initiatorPC.dataChannels).toHaveLength(1);
     const initiatorDC = initiatorPC.dataChannels[0];
     expect(initiatorDC.label).toBe('halo-transfer');
-    expect(initiatorDC.options).toEqual({ ordered: true, maxRetransmits: null });
+    expect(initiatorDC.options).toEqual({ ordered: true });
     expect(initiatorDC.binaryType).toBe('arraybuffer');
 
     // Verify offer envelope was sent to signaling
@@ -316,5 +316,46 @@ describe('Seam 3: WebRTCAdapter Lifecycle & Handshake Integration', () => {
     expect(pc.addedIceCandidates[1].candidate).toBe('candidate:late');
 
     adapter.close();
+  });
+
+  it('emits an error if ICE/connection remains disconnected past the grace period', async () => {
+    vi.useFakeTimers();
+    try {
+      const sessionId = 'dc-grace-test';
+      const roomSecret = new Uint8Array(32).fill(0x55);
+      const initiatorSession = await HaloSession.createInitiator({ sessionId, roomSecret });
+      const mockSignaling = {
+        onEnvelope: () => () => {},
+        send: () => {},
+        close: () => {},
+      } as unknown as SignalingClient;
+
+      const adapter = new WebRTCAdapter({
+        session: initiatorSession,
+        signaling: mockSignaling,
+        peerConnectionFactory: () => new MockRTCPeerConnection() as unknown as RTCPeerConnection,
+      });
+
+      const errors: Error[] = [];
+      adapter.onError((err) => errors.push(err));
+
+      await adapter.initiate();
+      const pc = MockRTCPeerConnection.instances[0] as any;
+      pc.connectionState = 'disconnected';
+      pc.onconnectionstatechange?.();
+
+      // Should not fail immediately on transient disconnect
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(errors).toHaveLength(0);
+
+      // Should fail after 15s grace window
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(errors).toHaveLength(1);
+      expect(errors[0].message).toContain('disconnected');
+
+      adapter.close();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

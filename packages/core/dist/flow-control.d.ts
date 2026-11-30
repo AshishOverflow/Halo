@@ -25,6 +25,7 @@ export declare class DataChannelFlowController {
     private pendingDrainResolvers;
     private pendingDrainRejecters;
     private isListeningForDrain;
+    private drainPollTimer;
     constructor(dataChannel: RTCDataChannel, options?: FlowControllerOptions);
     get bufferedAmount(): number;
     private onBufferedAmountLow;

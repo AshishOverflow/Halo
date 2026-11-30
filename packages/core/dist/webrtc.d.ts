@@ -12,6 +12,7 @@ export interface WebRTCAdapterOptions {
     peerConnectionFactory?: (config?: RTCConfiguration) => RTCPeerConnection;
 }
 export type WireEventListener = (event: ReceiverEvent) => void;
+export type WebRTCErrorListener = (err: Error) => void;
 /**
  * WebRTC DataChannel & Signaling Adapter bridging the Go Signaling Relay
  * with browser WebRTC DataChannels, establishing a reliable ordered SCTP
@@ -29,8 +30,11 @@ export declare class WebRTCAdapter {
     private pendingWireFrames;
     private unsubscribeSignaling;
     private wireEventListeners;
+    private errorListeners;
+    private isClosedIntentionally;
     private dcOpenResolvers;
     private dcOpenRejecters;
+    private disconnectTimer;
     constructor(options: WebRTCAdapterOptions);
     get peerConnection(): RTCPeerConnection | null;
     get dataChannel(): RTCDataChannel | null;
@@ -49,7 +53,6 @@ export declare class WebRTCAdapter {
     private createPeerConnection;
     private setupDataChannel;
     private processFrameOrBuffer;
-    private drainPendingWireFrames;
     private setupSignalingSubscription;
     private handleIncomingEnvelope;
     private handleOffer;
@@ -62,8 +65,10 @@ export declare class WebRTCAdapter {
     getSAS(): ShortAuthenticationString;
     /**
      * Confirms SAS match and transitions state machine to Streaming.
+     * Drains any wire frames that arrived while verifying SAS.
      */
     confirmSAS(): void;
+    private drainPendingWireFrames;
     /**
      * Awaits until the underlying DataChannel transitions to 'open'.
      */
@@ -72,6 +77,11 @@ export declare class WebRTCAdapter {
      * Registers a listener for decrypted wire frame events received on the DataChannel.
      */
     onWireEvent(listener: WireEventListener): () => void;
+    /**
+     * Registers a listener for unexpected connection, DataChannel, or frame decryption errors.
+     */
+    onError(listener: WebRTCErrorListener): () => void;
+    private emitError;
     /**
      * Sender: Encrypts and sends Session Manifest over the flow-controlled DataChannel.
      */
