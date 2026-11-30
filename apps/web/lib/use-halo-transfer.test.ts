@@ -47,6 +47,10 @@ describe("Seam 3: Halo Transfer Orchestrator & Reactive Metrics", () => {
         mockAdapter._onWireEvent = cb;
         return () => {};
       }),
+      onError: vi.fn((cb) => {
+        mockAdapter._onError = cb;
+        return () => {};
+      }),
       sendManifest: vi.fn().mockResolvedValue(undefined),
       sendChunk: vi.fn().mockResolvedValue(undefined),
       sendTransferComplete: vi.fn().mockResolvedValue(undefined),
@@ -166,5 +170,27 @@ describe("Seam 3: Halo Transfer Orchestrator & Reactive Metrics", () => {
     await coordinator.cancel();
     expect(coordinator.status).toBe("cancelled");
     expect(mockAdapter.cancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("reports adapter connection drop errors via onError during streaming", async () => {
+    const onError = vi.fn();
+    const coordinator = new HaloTransferCoordinator({
+      signalingFactory: () => mockSignaling,
+      sessionFactory: async () => mockSession,
+      adapterFactory: () => mockAdapter,
+      onError,
+    });
+
+    const sampleFile = new File([new Uint8Array(200)], "payload.bin");
+    coordinator.stageFiles([sampleFile]);
+    await coordinator.startTransfer("https://halo.app");
+
+    mockSession._onStateChange("VerifyingSAS", "Handshaking");
+    await coordinator.confirmSAS();
+    expect(coordinator.status).toBe("streaming");
+
+    mockAdapter._onError(new Error("RTCDataChannel closed unexpectedly during transfer"));
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(coordinator.error).toBe("RTCDataChannel closed unexpectedly during transfer");
   });
 });

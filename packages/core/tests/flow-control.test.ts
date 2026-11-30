@@ -128,4 +128,17 @@ describe('Seam 2: DataChannelFlowController', () => {
     const chunk = new Uint8Array(100);
     await expect(controller.send(chunk)).rejects.toThrow('RTCDataChannel is not open');
   });
+
+  it('resolves waitForDrain via fallback poll even if bufferedamountlow event does not fire', async () => {
+    const mockDc = new MockRTCDataChannel();
+    const controller = new DataChannelFlowController(mockDc as unknown as RTCDataChannel);
+
+    mockDc.bufferedAmount = 1024 * 1024;
+    const drainPromise = controller.waitForDrain();
+
+    // Simulate browser draining bufferedAmount silently without firing bufferedamountlow
+    mockDc.bufferedAmount = 0;
+
+    await expect(drainPromise).resolves.toBeUndefined();
+  });
 });

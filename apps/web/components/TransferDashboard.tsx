@@ -70,7 +70,13 @@ export function TransferDashboard({
         <div className="text-left">
           <p className="text-xs text-zinc-500 font-medium">Estimated Time</p>
           <p className="text-base font-bold text-zinc-200 font-mono">
-            {metrics.timeRemainingSec > 0 ? `${metrics.timeRemainingSec}s remaining` : "Calculating..."}
+            {metrics.isStalled ? (
+              <span className="text-amber-400">Stalled — waiting for peer...</span>
+            ) : metrics.timeRemainingSec > 0 ? (
+              `${metrics.timeRemainingSec}s remaining`
+            ) : (
+              "Calculating..."
+            )}
           </p>
         </div>
       </div>
