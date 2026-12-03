@@ -11,6 +11,7 @@
     "build:core": "node scripts/build-wasm.mjs",
     "demo": "node examples/wasm_session_demo.mjs",
     "demo:webrtc": "node examples/webrtc_transfer_demo.mjs",
+    "bench": "node --expose-gc scripts/bench.mjs",
     "test:core": "cargo test",
     "test:wasm": "pnpm --filter @halo/core test",
     "test:relay": "go test ./server/relay/...",
